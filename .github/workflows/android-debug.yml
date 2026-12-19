@@ -1,0 +1,68 @@
+name: Android Debug APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Speicherplatz freimachen
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY"
+          df -h
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Android SDK/NDK installieren
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: wasm-bindgen-cli (Version aus Cargo.lock) + binaryen
+        run: |
+          WB_VER=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | grep version | head -1 | cut -d'"' -f2)
+          echo "wasm-bindgen Version: $WB_VER"
+          cargo install wasm-bindgen-cli --version "$WB_VER" --locked
+          sudo apt-get update && sudo apt-get install -y binaryen
+
+      - name: Kartendaten + WASM bauen
+        run: |
+          ./scripts/gen-card-data.sh
+          ./scripts/build-wasm.sh
+
+      - name: Android Debug APK bauen (ARM64)
+        working-directory: client
+        run: |
+          corepack enable
+          corepack pnpm@9.15.9 install --frozen-lockfile
+          NODE_BIN="$(realpath "$(command -v node)")"
+          TAURI_JS="$(pwd)/node_modules/@tauri-apps/cli/tauri.js"
+          export ORG_GRADLE_PROJECT_phaseNodeExecutable="$NODE_BIN"
+          "$NODE_BIN" "$TAURI_JS" android build --debug --target aarch64 --apk
+
+      - name: APK hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-android-arm64-debug
+          path: client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
